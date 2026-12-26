@@ -16,6 +16,8 @@
   .carte { height: 65vh; background: #dcebf5; }
   section { padding: 12px; }
   .cache { display: none; }
+  #listeEnvie h3 { font-size: 1.4em; margin-left: 12px; }
+  #listeEnvie h4, #listeEnvie ul { margin-left: 24px; }
   #listeFait h2, #listeEnvie h2 { font-size: 1.8em; border-bottom: 3px solid #17324d; }
   .leaflet-tooltip.etiquette { background: none; border: 0; box-shadow: none; font-weight: bold; }
   .etiquette::before { display: none; }
@@ -77,7 +79,18 @@
   <p>Cliquez sur un pays pour l'ajouter à vos envies.</p>
   <label><input type="checkbox" id="voirVisites"> Afficher ce que j'ai déjà visité</label>
   <div id="carte2" class="carte"></div>
+  <h2>Ajouter une envie</h2>
+  <form id="ajoutEnvie">
+    <input id="envPays" list="nomsPays" placeholder="Pays (facultatif si vous indiquez une ville)">
+    <datalist id="nomsPays"></datalist>
+    <input id="envVille" placeholder="Ville (facultatif)">
+    <input id="envTexte" placeholder="Activité (facultatif)">
+    <select id="envTheme"></select>
+    <button id="envBouton">Ajouter</button>
+  </form>
+  <p id="envMessage"></p>
   <h2>Ma liste d'envies</h2>
+  <input type="search" id="filtre" placeholder="Chercher dans mes envies">
   <ul id="listePays"></ul>
   <h2>Mes projets détaillés</h2>
   <div id="listeEnvie"></div>
@@ -100,6 +113,8 @@ if (["#f4a261", "#f77f00"].includes(donnees.couleurEnvie)) donnees.couleurEnvie 
 // Chaque île a désormais son propre code : on retire les anciennes sélections
 donnees.fait = donnees.fait.filter(code => code.includes("|"));
 donnees.envie = donnees.envie.filter(code => code.includes("|"));
+// Complète le pays des anciennes notes à partir de "Ville (Pays)"
+donnees.notes.forEach(n => { n.pays = n.pays || (n.ville.match(/\((.*)\)$/) || [])[1]; });
 const sauver = () => localStorage.setItem("mesVoyages", JSON.stringify(donnees));
 const $ = id => document.getElementById(id);
 
@@ -155,6 +170,12 @@ function creerPays(geo, carte, page) {
         const liste = donnees[page];
         const position = liste.indexOf(nom);
         if (position === -1) liste.push(nom); else liste.splice(position, 1);
+        if (page === "fait" && position === -1) {
+          const pays = infos.properties.NAME_FR;
+          // Retire les envies "juste y aller" ; les activités notées restent
+          donnees.notes = donnees.notes.filter(n => !(n.type === "envie" && n.pays === pays && !n.texte && !n.ville));
+          nettoyer(pays);
+        }
         sauver();
         afficher();
       });
@@ -173,7 +194,8 @@ function afficher() {
   points2.clearLayers();
   ["listeFait", "listeEnvie", "listePays"].forEach(id => $(id).innerHTML = "");
 
-  new Set(donnees.envie.map(code => code.split("|")[0])).forEach(nom => {
+  [...new Set(donnees.envie.map(code => code.split("|")[0]))]
+    .map(nom => continentDe(nom) + " : " + nom).sort((a, b) => a.localeCompare(b)).forEach(nom => {
     const li = document.createElement("li");
     li.textContent = nom;
     $("listePays").appendChild(li);
@@ -186,6 +208,7 @@ function afficher() {
     const fait = note.type === "fait";
     const options = { radius: 7, color: "white", fillOpacity: 1,
                       fillColor: fait ? "#d62828" : donnees.couleurEnvie };
+    if (note.lat === undefined) return;
     const position = [note.lat, note.lon];
     if (fait) L.circleMarker(position, options).bindPopup(bulle).addTo(points1);
     if (!fait || $("voirVisites").checked)
@@ -196,7 +219,13 @@ function afficher() {
   ranger("envie");
 }
 
-// CLASSEMENT : un grand titre par pays, puis un sous-titre par thème
+// Retrouve le continent d'un pays
+function continentDe(pays) {
+  const morceau = morceaux.find(m => !m.ile && m.NAME_FR === pays);
+  return (morceau && continents[morceau.CONTINENT]) || "Autres";
+}
+
+// CLASSEMENT (envies : continent, puis pays) : un grand titre par pays, puis un sous-titre par thème
 function ranger(type) {
   const conteneur = $(type === "fait" ? "listeFait" : "listeEnvie");
   const paysDe = note => note.pays || (note.ville.match(/\((.*)\)$/) || [])[1] || "Autre pays";
@@ -207,23 +236,35 @@ function ranger(type) {
     conteneur.appendChild(element);
     return element;
   };
-  let pays, theme, liste;
+  const parContinent = type === "envie";
+  const continent = note => parContinent ? continentDe(paysDe(note)) : "";
+  let zone, pays, theme, liste;
+  const voulu = type === "envie" ? simplifier($("filtre").value) : "";
   donnees.notes.filter(note => note.type === type)
-    .sort((a, b) => paysDe(a).localeCompare(paysDe(b)) || themeDe(a).localeCompare(themeDe(b)) || a.ville.localeCompare(b.ville))
+    .filter(note => simplifier([continentDe(paysDe(note)), paysDe(note), themeDe(note), note.ville, note.texte].join(" ")).includes(voulu))
+    .sort((a, b) => continent(a).localeCompare(continent(b)) || paysDe(a).localeCompare(paysDe(b)) || themeDe(a).localeCompare(themeDe(b)) || a.ville.localeCompare(b.ville))
     .forEach(note => {
-      if (paysDe(note) !== pays) { pays = paysDe(note); titre("h2", pays); theme = null; }
-      if (themeDe(note) !== theme) { theme = themeDe(note); titre("h3", theme); liste = titre("ul", ""); }
+      if (parContinent && continent(note) !== zone) { zone = continent(note); titre("h2", zone); pays = null; }
+      if (paysDe(note) !== pays) { pays = paysDe(note); titre(parContinent ? "h3" : "h2", pays); theme = null; }
+      if (themeDe(note) !== theme) { theme = themeDe(note); titre(parContinent ? "h4" : "h3", theme); liste = titre("ul", ""); }
       const li = document.createElement("li");
-      li.textContent = note.ville.replace(/ \(.*\)$/, "") + " : " + note.texte + " " + note.date + " ";
+      li.textContent = (note.ville ? note.ville.replace(/ \(.*\)$/, "") + " : " : "") + (note.texte || (type === "envie" ? "envie d'y aller" : "visité")) + " " + note.date + " ";
       const bouton = document.createElement("button");
       bouton.textContent = "Supprimer";
       bouton.onclick = () => {
         if (!confirm("Supprimer cette note ?")) return;
         donnees.notes.splice(donnees.notes.indexOf(note), 1);
+        if (note.type === "envie") nettoyer(note.pays);
         sauver();
         afficher();
       };
       li.appendChild(bouton);
+      if (type === "envie") [["Modifier", modifierEnvie], ["Fait !", marquerFait]].forEach(([texte, action]) => {
+        const autre = document.createElement("button");
+        autre.textContent = texte;
+        autre.onclick = () => action(note);
+        li.appendChild(autre);
+      });
       liste.appendChild(li);
     });
 }
@@ -268,7 +309,7 @@ $("formulaire").onsubmit = async evenement => {
     const lieu = resultat[0];
     donnees.notes.push({
       type: $("type").value, ville: lieu.name + " (" + lieu.country + ")",
-      date: $("date").value, pays: lieu.country, theme: $("theme").value, texte: $("texte").value,
+      date: $("date").value, pays: paysA(lieu) || lieu.country, theme: $("theme").value, texte: $("texte").value,
       lat: lieu.latitude, lon: lieu.longitude
     });
     sauver();
@@ -398,6 +439,20 @@ carte2.on("moveend", montrerNoms);
 // BARRE DE RECHERCHE : pays, puis île, puis mer, puis ville
 const simplifier = texte => texte.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/-/g, " ").trim();
 let repere;
+
+// LISTES SPÉCIALES : [nom, latitude, longitude]. Ajoutez les vôtres ici.
+const listes = {
+  "7 merveilles": [
+    ["Grande Muraille de Chine", 40.432, 116.570],
+    ["Pétra (Jordanie)", 30.328, 35.444],
+    ["Colisée (Italie)", 41.890, 12.492],
+    ["Chichén Itzá (Mexique)", 20.684, -88.568],
+    ["Machu Picchu (Pérou)", -13.163, -72.545],
+    ["Taj Mahal (Inde)", 27.175, 78.042],
+    ["Christ Rédempteur (Brésil)", -22.952, -43.210]
+  ]
+};
+const pointsListe = L.layerGroup().addTo(carte1);
 $("recherche").onsubmit = async evenement => {
   evenement.preventDefault();
   const voulu = simplifier($("cherche").value);
@@ -412,6 +467,16 @@ $("recherche").onsubmit = async evenement => {
     return resultat;
   };
   if (repere) repere.remove();
+  pointsListe.clearLayers();
+  const cle = Object.keys(listes).find(nom => voulu.includes(simplifier(nom)));
+  if (cle) {
+    listes[cle].forEach(([nom, lat, lon]) => L.circleMarker([lat, lon],
+      { radius: 8, color: "#333", fillColor: "#ffd700", fillOpacity: 1 })
+      .bindTooltip(nom).addTo(pointsListe));
+    carte1.fitBounds(listes[cle].map(([, lat, lon]) => [lat, lon]));
+    $("resultat").textContent = listes[cle].length + " lieux affichés en doré.";
+    return;
+  }
   const forme = trouver(nom => nom === voulu);
   if (forme) {
     carte1.fitBounds(forme.zone, { maxZoom: 7 });
@@ -436,6 +501,83 @@ $("recherche").onsubmit = async evenement => {
   }
 };
 
+// AJOUT RAPIDE D'UNE ENVIE, sans ville
+$("envTheme").innerHTML = $("theme").innerHTML;
+$("filtre").oninput = afficher;
+// Trouve sur la carte le pays d'une ville
+function paysA(lieu) {
+  let nom;
+  if (pays1) pays1.eachLayer(forme => {
+    if (dedans([lieu.longitude, lieu.latitude], forme.feature.geometry.coordinates[0])) nom = forme.feature.properties.NAME_FR;
+  });
+  return nom;
+}
+const principal = pays => morceaux.find(m => !m.ile && m.NAME_FR === pays);
+
+// Un pays sans envie restante quitte la liste des envies
+function nettoyer(pays) {
+  if (!donnees.notes.some(n => n.type === "envie" && n.pays === pays))
+    donnees.envie = donnees.envie.filter(code => code.split("|")[0] !== pays);
+}
+
+let modif = null;
+$("ajoutEnvie").onsubmit = async evenement => {
+  evenement.preventDefault();
+  const saisiPays = simplifier($("envPays").value), saisiVille = $("envVille").value.trim();
+  const trouve = morceaux.find(m => !m.ile && simplifier(m.NAME_FR) === saisiPays);
+  const erreur = texte => { $("envMessage").textContent = texte; };
+  if (saisiPays && !trouve) return erreur("Pays introuvable : choisissez-le dans les suggestions.");
+  if (!saisiPays && !saisiVille) return erreur("Indiquez au moins un pays ou une ville.");
+  const note = { type: "envie", pays: trouve && trouve.NAME_FR, ville: "", date: modif ? modif.date : "",
+    theme: $("envTheme").value, texte: $("envTexte").value.trim() };
+  if (saisiVille) {
+    try {
+      const adresse = "https://geocoding-api.open-meteo.com/v1/search?count=10&language=fr&name=";
+      const reponse = await fetch(adresse + encodeURIComponent(saisiVille));
+      const lieux = (await reponse.json()).results || [];
+      const lieu = note.pays ? lieux.find(l => (paysA(l) || l.country) === note.pays) : lieux[0];
+      if (!lieu) return erreur("Ville introuvable dans ce pays, vérifiez l'orthographe.");
+      note.pays = note.pays || paysA(lieu) || lieu.country;
+      note.ville = lieu.name + " (" + note.pays + ")";
+      note.lat = lieu.latitude;
+      note.lon = lieu.longitude;
+    } catch (probleme) {
+      return erreur("Échec, vérifiez votre connexion internet.");
+    }
+  }
+  const ancienne = donnees.notes.indexOf(modif);
+  if (ancienne > -1) donnees.notes.splice(ancienne, 1);
+  donnees.notes.push(note);
+  const code = principal(note.pays);
+  if (code && !donnees.envie.includes(code.code)) donnees.envie.push(code.code);
+  if (ancienne > -1) nettoyer(modif.pays);
+  modif = null;
+  sauver();
+  $("ajoutEnvie").reset();
+  $("envBouton").textContent = "Ajouter";
+  erreur("Enregistré : " + note.pays);
+  afficher();
+};
+
+function modifierEnvie(note) {
+  modif = note;
+  $("envPays").value = note.pays || "";
+  $("envVille").value = note.ville.replace(/ \(.*\)$/, "");
+  $("envTexte").value = note.texte;
+  $("envTheme").value = note.theme || "Autres";
+  $("envBouton").textContent = "Enregistrer la modification";
+  $("ajoutEnvie").scrollIntoView();
+}
+
+function marquerFait(note) {
+  note.type = "fait";
+  const code = principal(note.pays);
+  if (code && !donnees.fait.includes(code.code)) donnees.fait.push(code.code);
+  nettoyer(note.pays);
+  sauver();
+  afficher();
+}
+
 // 9. DÉMARRAGE
 ouvrir("visites");
 afficher();
@@ -444,6 +586,7 @@ fetch("https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geo
   .then(monde => {
     const geo = separerIles(monde);
     morceaux = geo.features.map(f => f.properties);
+    new Set(morceaux.map(m => m.NAME_FR)).forEach(nom => $("nomsPays").appendChild(new Option(nom)));
     pays1 = creerPays(geo, carte1, "fait");
     pays2 = creerPays(geo, carte2, "envie");
     afficher();
