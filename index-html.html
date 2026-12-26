@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mes voyages</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  /* 1. APPARENCE */
+  body { margin: 0; font-family: "Trebuchet MS", sans-serif; background: #f3f6f8; color: #17324d; }
+  nav { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; background: #17324d; }
+  button, input, textarea, select { font: inherit; padding: 8px; border-radius: 6px; border: 1px solid #9ab; }
+  button { cursor: pointer; background: white; }
+  nav button.actif { background: #ffd166; }
+  .carte { height: 65vh; background: #dcebf5; }
+  section { padding: 12px; }
+  .cache { display: none; }
+  #listeFait h2, #listeEnvie h2 { font-size: 1.8em; border-bottom: 3px solid #17324d; }
+  .leaflet-tooltip.etiquette { background: none; border: 0; box-shadow: none; font-weight: bold; }
+  .etiquette::before { display: none; }
+  form { display: grid; gap: 8px; max-width: 600px; }
+  li { margin: 8px 0; white-space: pre-line; }
+</style>
+</head>
+<body>
+
+<!-- 2. CONTENU -->
+<nav>
+  <button data-page="visites">Ma carte</button>
+  <button data-page="journal">Mon journal</button>
+  <button data-page="envies">Mes envies</button>
+  <button data-page="reglages">Paramètres</button>
+</nav>
+
+<section id="visites">
+  <p>Cliquez sur un pays pour le marquer comme visité.</p>
+  <button id="boutonVilles">Afficher les villes</button>
+  <button id="boutonPays">Afficher les pays</button>
+  <button id="boutonMers">Afficher les mers</button>
+  <form id="recherche">
+    <input id="cherche" type="search" placeholder="Chercher un pays, une ville, une île, une mer" required>
+    <button>Chercher</button>
+  </form>
+  <p id="resultat"></p>
+  <div id="carte1" class="carte"></div>
+  <details>
+    <summary id="total">Compteur</summary>
+    <div id="compteur"></div>
+  </details>
+</section>
+
+<section id="journal" class="cache">
+  <form id="formulaire">
+    <select id="type">
+      <option value="fait">J'ai fait</option>
+      <option value="envie">Je veux faire</option>
+    </select>
+    <input id="ville" placeholder="Ville, par exemple Rome" required>
+    <select id="theme">
+      <option>Monuments et visites</option>
+      <option>Nature</option>
+      <option>Restaurants et cuisine</option>
+      <option>Activités et loisirs</option>
+      <option>Hébergements</option>
+      <option>Autres</option>
+    </select>
+    <input id="date" type="date">
+    <textarea id="texte" rows="5" placeholder="Activités, souvenirs, adresses..."></textarea>
+    <button>Enregistrer</button>
+  </form>
+  <p id="message"></p>
+  <div id="listeFait"></div>
+</section>
+
+<section id="envies" class="cache">
+  <p>Cliquez sur un pays pour l'ajouter à vos envies.</p>
+  <label><input type="checkbox" id="voirVisites"> Afficher ce que j'ai déjà visité</label>
+  <div id="carte2" class="carte"></div>
+  <h2>Ma liste d'envies</h2>
+  <ul id="listePays"></ul>
+  <h2>Mes projets détaillés</h2>
+  <div id="listeEnvie"></div>
+</section>
+
+<section id="reglages" class="cache">
+  <p>Pays visités <input type="color" id="couleurFait"></p>
+  <p>Pays prévus <input type="color" id="couleurEnvie"></p>
+  <p><button id="exporter">Télécharger une sauvegarde</button></p>
+  <p>Restaurer une sauvegarde <input type="file" id="importer" accept=".json"></p>
+</section>
+
+<script>
+// 3. DONNÉES : gardées dans le navigateur
+let donnees = { fait: [], envie: [], notes: [], couleurFait: "#7b2cbf", couleurEnvie: "#ff69b4" };
+const sauvegarde = localStorage.getItem("mesVoyages");
+if (sauvegarde) donnees = JSON.parse(sauvegarde);
+if (donnees.couleurFait === "#2e8b57") donnees.couleurFait = "#7b2cbf";
+if (["#f4a261", "#f77f00"].includes(donnees.couleurEnvie)) donnees.couleurEnvie = "#ff69b4";
+// Chaque île a désormais son propre code : on retire les anciennes sélections
+donnees.fait = donnees.fait.filter(code => code.includes("|"));
+donnees.envie = donnees.envie.filter(code => code.includes("|"));
+const sauver = () => localStorage.setItem("mesVoyages", JSON.stringify(donnees));
+const $ = id => document.getElementById(id);
+
+// 4. LES DEUX CARTES
+const carte1 = L.map("carte1").setView([30, 10], 2);
+const carte2 = L.map("carte2").setView([30, 10], 2);
+const points1 = L.layerGroup().addTo(carte1);
+const points2 = L.layerGroup().addTo(carte2);
+let pays1, pays2;
+let morceaux = [];
+const continents = { "Europe": "Europe", "Asia": "Asie", "Africa": "Afrique",
+  "North America": "Amérique du Nord", "South America": "Amérique du Sud", "Oceania": "Océanie" };
+
+// COMPTEUR : un pays compte dès qu'un de ses morceaux est coloré
+function compter() {
+  if (!morceaux.length) return;
+  const bilan = liste => {
+    const tous = new Set(), faits = new Set();
+    let iles = 0, ilesFaites = 0;
+    liste.forEach(m => {
+      const fait = donnees.fait.includes(m.code);
+      if (m.souverain) {
+        tous.add(m.NAME_FR);
+        if (fait) faits.add(m.NAME_FR);
+      }
+      if (m.ile) { iles++; if (fait) ilesFaites++; }
+    });
+    return "Pays : " + faits.size + " / " + tous.size + ", îles : " + ilesFaites + " / " + iles;
+  };
+  $("total").textContent = bilan(morceaux);
+  $("compteur").innerHTML = "";
+  Object.entries(continents).forEach(([anglais, francais]) => {
+    const ligne = document.createElement("p");
+    ligne.textContent = francais + " — " + bilan(morceaux.filter(m => m.CONTINENT === anglais));
+    $("compteur").appendChild(ligne);
+  });
+}
+
+function styleDe(nom, page) {
+  let fond = "#cccccc";
+  const montrerVisites = page === "fait" || $("voirVisites").checked;
+  if (montrerVisites && donnees.fait.includes(nom)) fond = donnees.couleurFait;
+  if (page === "envie" && donnees.envie.includes(nom)) fond = donnees.couleurEnvie;
+  return { fillColor: fond, fillOpacity: 1, color: "white", weight: 1 };
+}
+
+function creerPays(geo, carte, page) {
+  return L.geoJSON(geo, {
+    onEachFeature: (infos, forme) => {
+      const nom = infos.properties.code;
+      forme.bindTooltip(infos.properties.NAME_FR);
+      forme.on("click", () => {
+        const liste = donnees[page];
+        const position = liste.indexOf(nom);
+        if (position === -1) liste.push(nom); else liste.splice(position, 1);
+        sauver();
+        afficher();
+      });
+    }
+  }).addTo(carte);
+}
+
+// 5. AFFICHAGE : redessine tout après chaque changement
+function afficher() {
+  compter();
+  if (pays1) {
+    pays1.setStyle(f => styleDe(f.properties.code, "fait"));
+    pays2.setStyle(f => styleDe(f.properties.code, "envie"));
+  }
+  points1.clearLayers();
+  points2.clearLayers();
+  ["listeFait", "listeEnvie", "listePays"].forEach(id => $(id).innerHTML = "");
+
+  new Set(donnees.envie.map(code => code.split("|")[0])).forEach(nom => {
+    const li = document.createElement("li");
+    li.textContent = nom;
+    $("listePays").appendChild(li);
+  });
+
+  donnees.notes.forEach(note => {
+    const bulle = document.createElement("div");
+    bulle.style.whiteSpace = "pre-line";
+    bulle.textContent = note.ville + " " + note.date + "\n" + note.texte;
+    const fait = note.type === "fait";
+    const options = { radius: 7, color: "white", fillOpacity: 1,
+                      fillColor: fait ? "#d62828" : donnees.couleurEnvie };
+    const position = [note.lat, note.lon];
+    if (fait) L.circleMarker(position, options).bindPopup(bulle).addTo(points1);
+    if (!fait || $("voirVisites").checked)
+      L.circleMarker(position, options).bindPopup(bulle.cloneNode(true)).addTo(points2);
+
+  });
+  ranger("fait");
+  ranger("envie");
+}
+
+// CLASSEMENT : un grand titre par pays, puis un sous-titre par thème
+function ranger(type) {
+  const conteneur = $(type === "fait" ? "listeFait" : "listeEnvie");
+  const paysDe = note => note.pays || (note.ville.match(/\((.*)\)$/) || [])[1] || "Autre pays";
+  const themeDe = note => note.theme || "Autres";
+  const titre = (balise, texte) => {
+    const element = document.createElement(balise);
+    element.textContent = texte;
+    conteneur.appendChild(element);
+    return element;
+  };
+  let pays, theme, liste;
+  donnees.notes.filter(note => note.type === type)
+    .sort((a, b) => paysDe(a).localeCompare(paysDe(b)) || themeDe(a).localeCompare(themeDe(b)) || a.ville.localeCompare(b.ville))
+    .forEach(note => {
+      if (paysDe(note) !== pays) { pays = paysDe(note); titre("h2", pays); theme = null; }
+      if (themeDe(note) !== theme) { theme = themeDe(note); titre("h3", theme); liste = titre("ul", ""); }
+      const li = document.createElement("li");
+      li.textContent = note.ville.replace(/ \(.*\)$/, "") + " : " + note.texte + " " + note.date + " ";
+      const bouton = document.createElement("button");
+      bouton.textContent = "Supprimer";
+      bouton.onclick = () => {
+        if (!confirm("Supprimer cette note ?")) return;
+        donnees.notes.splice(donnees.notes.indexOf(note), 1);
+        sauver();
+        afficher();
+      };
+      li.appendChild(bouton);
+      liste.appendChild(li);
+    });
+}
+
+// Découpe chaque pays en morceaux : le continent et chaque île séparément
+function separerIles(geo) {
+  const morceaux = geo.features.flatMap(f => {
+    const formes = f.geometry.type === "MultiPolygon" ? f.geometry.coordinates : [f.geometry.coordinates];
+    // Le plus grand morceau est le territoire principal, les autres sont des îles
+    const taille = forme => {
+      const x = forme[0].map(point => point[0]), y = forme[0].map(point => point[1]);
+      return (Math.max(...x) - Math.min(...x)) * (Math.max(...y) - Math.min(...y));
+    };
+    const tailles = formes.map(taille);
+    const principal = tailles.indexOf(Math.max(...tailles));
+    return formes.map((coordonnees, i) => ({
+      type: "Feature",
+      properties: {
+        NAME_FR: f.properties.NAME_FR, code: f.properties.NAME_FR + "|" + i,
+        CONTINENT: f.properties.CONTINENT, ile: i !== principal,
+        souverain: f.properties.SOVEREIGNT === f.properties.ADMIN,
+        position: [f.properties.LABEL_Y, f.properties.LABEL_X], zoomNom: f.properties.MIN_LABEL
+      },
+      geometry: { type: "Polygon", coordinates: coordonnees }
+    }));
+  });
+  return { type: "FeatureCollection", features: morceaux };
+}
+
+// 6. AJOUT D'UNE VILLE : on cherche sa position sur internet
+$("formulaire").onsubmit = async evenement => {
+  evenement.preventDefault();
+  $("message").textContent = "Recherche de la ville...";
+  try {
+    const adresse = "https://geocoding-api.open-meteo.com/v1/search?count=1&language=fr&name=";
+    const reponse = await fetch(adresse + encodeURIComponent($("ville").value));
+    const resultat = (await reponse.json()).results;
+    if (!resultat) {
+      $("message").textContent = "Ville introuvable, vérifiez l'orthographe.";
+      return;
+    }
+    const lieu = resultat[0];
+    donnees.notes.push({
+      type: $("type").value, ville: lieu.name + " (" + lieu.country + ")",
+      date: $("date").value, pays: lieu.country, theme: $("theme").value, texte: $("texte").value,
+      lat: lieu.latitude, lon: lieu.longitude
+    });
+    sauver();
+    afficher();
+    $("message").textContent = "Ajouté : " + lieu.name + " (" + lieu.country + ")";
+    $("formulaire").reset();
+  } catch (erreur) {
+    $("message").textContent = "Échec, vérifiez votre connexion internet.";
+  }
+};
+
+// 7. MENU
+function ouvrir(page) {
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("cache", s.id !== page));
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("actif", b.dataset.page === page));
+  carte1.invalidateSize();
+  carte2.invalidateSize();
+}
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => ouvrir(b.dataset.page));
+$("voirVisites").onchange = afficher;
+
+// 8. PARAMÈTRES
+["couleurFait", "couleurEnvie"].forEach(id => {
+  $(id).value = donnees[id];
+  $(id).oninput = () => { donnees[id] = $(id).value; sauver(); afficher(); };
+});
+$("exporter").onclick = () => {
+  const lien = document.createElement("a");
+  lien.href = URL.createObjectURL(new Blob([JSON.stringify(donnees)], { type: "application/json" }));
+  lien.download = "sauvegarde-voyages.json";
+  lien.click();
+};
+$("importer").onchange = async () => {
+  donnees = JSON.parse(await $("importer").files[0].text());
+  sauver();
+  location.reload();
+};
+
+// NOMS DES ÎLES : on cherche dans quelle île connue tombe chaque morceau
+function dedans([x, y], contour) {
+  let interieur = false;
+  for (let i = 0, j = contour.length - 1; i < contour.length; j = i++) {
+    const [xi, yi] = contour[i], [xj, yj] = contour[j];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) interieur = !interieur;
+  }
+  return interieur;
+}
+const base = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/";
+function nommerIles() {
+  fetch(base + "ne_10m_geography_regions_polys.geojson")
+    .then(reponse => reponse.json())
+    .then(regions => {
+      const iles = regions.features.filter(f => (f.properties.FEATURECLA || f.properties.featurecla) === "Island");
+      [pays1, pays2].forEach(couche => couche.eachLayer(forme => {
+        const infos = forme.feature.properties;
+        if (!infos.ile) return;
+        const contour = forme.feature.geometry.coordinates[0];
+        const centre = [0, 1].map(k => contour.reduce((somme, point) => somme + point[k], 0) / contour.length);
+        const trouvee = iles.find(f => {
+          const g = f.geometry;
+          const formes = g.type === "Polygon" ? [g.coordinates] : g.coordinates;
+          return formes.some(c => dedans(centre, c[0]));
+        });
+        const nom = trouvee && (trouvee.properties.NAME_FR || trouvee.properties.name_fr || trouvee.properties.name);
+        forme.setTooltipContent((nom || "Île") + " (" + infos.NAME_FR + ")");
+      }));
+    });
+}
+
+// VILLES : visibles avec le bouton ou en zoomant fort
+// choix : null = selon le zoom, true = affichées, false = masquées
+let villes = [], choix = null;
+const visibles = carte => choix === null ? carte.getZoom() >= 6 : choix;
+const couchesVilles = [carte1, carte2].map(carte => ({ carte, couche: L.layerGroup().addTo(carte) }));
+function montrerVilles() {
+  $("boutonVilles").textContent = visibles(carte1) ? "Masquer les villes" : "Afficher les villes";
+  couchesVilles.forEach(({ carte, couche }) => {
+    couche.clearLayers();
+    if (!visibles(carte)) return;
+    const zone = carte.getBounds();
+    villes.filter(v => zone.contains([v.geometry.coordinates[1], v.geometry.coordinates[0]]))
+      .sort((a, b) => b.properties.pop_max - a.properties.pop_max)
+      .slice(0, 50)
+      .forEach(v => {
+        L.circleMarker([v.geometry.coordinates[1], v.geometry.coordinates[0]],
+            { radius: 3, color: "#333", interactive: false })
+          .bindTooltip(v.properties.name, { permanent: true, direction: "right" })
+          .addTo(couche);
+      });
+  });
+}
+carte1.on("moveend", montrerVilles);
+carte2.on("moveend", montrerVilles);
+$("boutonVilles").onclick = () => {
+  choix = !visibles(carte1);
+  montrerVilles();
+};
+
+// NOMS DES PAYS ET DES MERS : chacun a son bouton
+let mers = [];
+const actifs = { Pays: false, Mers: false };
+const couchesNoms = [carte1, carte2].map(carte => ({ carte, couche: L.layerGroup().addTo(carte) }));
+function montrerNoms() {
+  couchesNoms.forEach(({ carte, couche }) => {
+    couche.clearLayers();
+    const ecrire = (position, texte) => L.tooltip({ permanent: true, direction: "center", className: "etiquette" })
+      .setLatLng(position).setContent(texte).addTo(couche);
+    // De loin, seuls les plus grands noms s'affichent
+    if (actifs.Pays) morceaux
+      .filter(m => !m.ile && m.zoomNom <= carte.getZoom() + 1)
+      .forEach(m => ecrire(m.position, m.NAME_FR));
+    if (actifs.Mers) mers
+      .filter(m => m.rang <= carte.getZoom())
+      .forEach(m => ecrire(m.position, m.nom));
+  });
+}
+Object.keys(actifs).forEach(type => {
+  $("bouton" + type).onclick = () => {
+    actifs[type] = !actifs[type];
+    $("bouton" + type).textContent = (actifs[type] ? "Masquer les " : "Afficher les ") + type.toLowerCase();
+    montrerNoms();
+  };
+});
+carte1.on("moveend", montrerNoms);
+carte2.on("moveend", montrerNoms);
+
+// BARRE DE RECHERCHE : pays, puis île, puis mer, puis ville
+const simplifier = texte => texte.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/-/g, " ").trim();
+let repere;
+$("recherche").onsubmit = async evenement => {
+  evenement.preventDefault();
+  const voulu = simplifier($("cherche").value);
+  const trouver = test => {
+    let resultat;
+    if (pays1) pays1.eachLayer(forme => {
+      const infos = forme.feature.properties;
+      const bulle = forme.getTooltip().getContent();
+      const nom = infos.ile ? bulle.split(" (")[0] : infos.NAME_FR;
+      if (!resultat && test(simplifier(nom))) resultat = { nom: bulle, zone: forme.getBounds() };
+    });
+    return resultat;
+  };
+  if (repere) repere.remove();
+  const forme = trouver(nom => nom === voulu);
+  if (forme) {
+    carte1.fitBounds(forme.zone, { maxZoom: 7 });
+    $("resultat").textContent = "Trouvé : " + forme.nom;
+    return;
+  }
+  const montrer = (position, nom, zoom) => {
+    carte1.setView(position, zoom);
+    repere = L.popup().setLatLng(position).setContent(document.createTextNode(nom)).openOn(carte1);
+    $("resultat").textContent = "Trouvé : " + nom;
+  };
+  const mer = mers.find(m => simplifier(m.nom) === voulu);
+  if (mer) return montrer(mer.position, mer.nom, 4);
+  try {
+    const adresse = "https://geocoding-api.open-meteo.com/v1/search?count=1&language=fr&name=";
+    const reponse = await fetch(adresse + encodeURIComponent($("cherche").value));
+    const lieu = ((await reponse.json()).results || [])[0];
+    if (lieu) return montrer([lieu.latitude, lieu.longitude], lieu.name + " (" + (lieu.country || "") + ")", 9);
+    $("resultat").textContent = "Aucun résultat, vérifiez l'orthographe.";
+  } catch (erreur) {
+    $("resultat").textContent = "Échec, vérifiez votre connexion internet.";
+  }
+};
+
+// 9. DÉMARRAGE
+ouvrir("visites");
+afficher();
+fetch("https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_0_countries.geojson")
+  .then(reponse => reponse.json())
+  .then(monde => {
+    const geo = separerIles(monde);
+    morceaux = geo.features.map(f => f.properties);
+    pays1 = creerPays(geo, carte1, "fait");
+    pays2 = creerPays(geo, carte2, "envie");
+    afficher();
+    nommerIles();
+  });
+fetch(base + "ne_10m_populated_places_simple.geojson")
+  .then(reponse => reponse.json())
+  .then(geo => { villes = geo.features; montrerVilles(); });
+fetch(base + "ne_50m_geography_marine_polys.geojson")
+  .then(reponse => reponse.json())
+  .then(geo => {
+    mers = geo.features.map(f => {
+      const p = f.properties, g = f.geometry;
+      // On écrit le nom au milieu du plus grand morceau de la mer
+      const contours = g.type === "Polygon" ? [g.coordinates[0]] : g.coordinates.map(c => c[0]);
+      const contour = contours.sort((a, b) => b.length - a.length)[0];
+      const centre = L.latLngBounds(contour.map(([x, y]) => [y, x])).getCenter();
+      return { nom: p.name_fr || p.NAME_FR || p.name, rang: p.scalerank, position: centre };
+    }).filter(m => m.nom);
+    montrerNoms();
+  });
+</script>
+</body>
+</html>
