@@ -6,6 +6,9 @@
 <title>Mes voyages</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <style>
   /* 1. APPARENCE */
   body { margin: 0; font-family: "Trebuchet MS", sans-serif; background: #f3f6f8; color: #17324d; }
@@ -33,7 +36,9 @@
   <button data-page="journal">Mon journal</button>
   <button data-page="envies">Mes envies</button>
   <button data-page="reglages">Paramètres</button>
+  <button id="connexion">Se connecter avec Google</button>
 </nav>
+<p id="etat">Non connecté : vos voyages restent sur cet appareil.</p>
 
 <section id="visites">
   <p>Cliquez sur un pays pour le marquer comme visité.</p>
@@ -115,7 +120,12 @@ donnees.fait = donnees.fait.filter(code => code.includes("|"));
 donnees.envie = donnees.envie.filter(code => code.includes("|"));
 // Complète le pays des anciennes notes à partir de "Ville (Pays)"
 donnees.notes.forEach(n => { n.pays = n.pays || (n.ville.match(/\((.*)\)$/) || [])[1]; });
-const sauver = () => localStorage.setItem("mesVoyages", JSON.stringify(donnees));
+let fiche = null, pret = false; // lien avec la base en ligne
+function sauver() {
+  localStorage.setItem("mesVoyages", JSON.stringify(donnees));
+  if (localStorage.getItem("compteSynchro")) localStorage.setItem("aEnvoyer", "oui");
+  envoyer();
+}
 const $ = id => document.getElementById(id);
 
 // 4. LES DEUX CARTES
@@ -324,11 +334,11 @@ $("formulaire").onsubmit = async evenement => {
 // 7. MENU
 function ouvrir(page) {
   document.querySelectorAll("section").forEach(s => s.classList.toggle("cache", s.id !== page));
-  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("actif", b.dataset.page === page));
+  document.querySelectorAll("nav button[data-page]").forEach(b => b.classList.toggle("actif", b.dataset.page === page));
   carte1.invalidateSize();
   carte2.invalidateSize();
 }
-document.querySelectorAll("nav button").forEach(b => b.onclick = () => ouvrir(b.dataset.page));
+document.querySelectorAll("nav button[data-page]").forEach(b => b.onclick = () => ouvrir(b.dataset.page));
 $("voirVisites").onchange = afficher;
 
 // 8. PARAMÈTRES
@@ -576,6 +586,76 @@ function marquerFait(note) {
   nettoyer(note.pays);
   sauver();
   afficher();
+}
+
+// SYNCHRONISATION avec Firebase : une fiche par compte Google
+const dire = texte => { document.getElementById("etat").textContent = texte; };
+
+function envoyer() {
+  if (!fiche || !pret) return;
+  const contenu = JSON.stringify(donnees);
+  dire("Enregistrement en ligne...");
+  fiche.set({ contenu })
+    .then(() => {
+      if (contenu !== JSON.stringify(donnees)) return;
+      localStorage.removeItem("aEnvoyer");
+      dire("Enregistré en ligne.");
+    })
+    .catch(erreur => dire("Échec de l'enregistrement en ligne : " + erreur.code));
+}
+
+// Première connexion d'un appareil : on réunit les deux, sans rien perdre
+function fusionner(enLigne) {
+  const unir = (a, b) => [...new Map([...a, ...b].map(x => [JSON.stringify(x), x])).values()];
+  return { ...enLigne, fait: unir(enLigne.fait, donnees.fait),
+    envie: unir(enLigne.envie, donnees.envie), notes: unir(enLigne.notes, donnees.notes) };
+}
+
+function recevoir(photo, uid) {
+  if (photo.metadata.fromCache || photo.metadata.hasPendingWrites) return;
+  const dejaLie = localStorage.getItem("compteSynchro") === uid;
+  const premiere = !pret;
+  pret = true;
+  localStorage.setItem("compteSynchro", uid);
+  if (!photo.exists || (premiere && dejaLie && localStorage.getItem("aEnvoyer"))) return envoyer();
+  const enLigne = JSON.parse(photo.data().contenu);
+  if (!dejaLie) localStorage.setItem("copieAvantSynchro", JSON.stringify(donnees));
+  donnees = dejaLie ? enLigne : fusionner(enLigne);
+  localStorage.setItem("mesVoyages", JSON.stringify(donnees));
+  $("couleurFait").value = donnees.couleurFait;
+  $("couleurEnvie").value = donnees.couleurEnvie;
+  modif = null;
+  afficher();
+  if (dejaLie) dire("Voyages à jour."); else envoyer();
+}
+
+if (typeof firebase === "undefined") {
+  dire("Synchronisation indisponible : vérifiez votre connexion.");
+} else {
+  firebase.initializeApp({
+    apiKey: "AIzaSyCdodcaIUtgXd-MAyednckFN6IbXZzzMm8",
+    authDomain: "mes-voyages-2db5f.firebaseapp.com",
+    projectId: "mes-voyages-2db5f",
+    appId: "1:1001082427594:web:54e4f0a2b9ab266a4a3c33"
+  });
+  let arreter;
+  firebase.auth().onAuthStateChanged(utilisateur => {
+    if (arreter) arreter();
+    fiche = null;
+    pret = false;
+    $("connexion").textContent = utilisateur ? "Se déconnecter" : "Se connecter avec Google";
+    if (!utilisateur) return dire("Non connecté : vos voyages restent sur cet appareil.");
+    dire("Connexion en cours...");
+    fiche = firebase.firestore().collection("users").doc(utilisateur.uid);
+    arreter = fiche.onSnapshot({ includeMetadataChanges: true },
+      photo => recevoir(photo, utilisateur.uid),
+      erreur => dire("Erreur de synchronisation : " + erreur.code));
+  });
+  $("connexion").onclick = () => {
+    if (firebase.auth().currentUser) return firebase.auth().signOut();
+    firebase.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider())
+      .catch(erreur => dire("Connexion impossible : " + erreur.code));
+  };
 }
 
 // 9. DÉMARRAGE
